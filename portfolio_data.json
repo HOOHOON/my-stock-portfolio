@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-11-29 11:50",
+  "updated_at": "2026-11-29 17:46",
   "usd_krw_rate": 1333.9,
   "tnx": {
     "price": 4.936,
@@ -28,10 +28,10 @@
     "prev_close": 104.014,
     "change": 0.021000000000000796,
     "change_pct": 0.020189589862903836,
-    "after_price": 104.02200317382812,
-    "after_change": -0.01299682617187159,
-    "after_change_pct": -0.012492743953353765,
-    "has_after": true,
+    "after_price": 104.035,
+    "after_change": 0.0,
+    "after_change_pct": 0.0,
+    "has_after": false,
     "recent_high": null
   },
   "rebalance_rules": {
