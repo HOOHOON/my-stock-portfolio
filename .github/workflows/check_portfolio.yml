@@ -1,15 +1,16 @@
 name: 주식 포트폴리오 비중 실시간 감시
 
 on:
-  schedule:
-    # 매일 대한민국 기준 오전 06:57 (UTC 전날 21:57) - 혼잡 분 회피를 위한 57분 설정
-    - cron: '57 21 * * *'
-    # 매일 대한민국 기준 오전 10:13 (UTC 01:13) - 미국 애프터마켓 최종 마감 후 알림
-    - cron: '13 1 * * *'
-  workflow_dispatch: # 깃허브 웹사이트에서 버튼 눌러 수동 실행 가능
+  # GitHub Actions 자체 schedule(cron)은 수 시간씩 지연되므로 제거하고,
+  # 외부 크론 서비스(cron-job.org 등)에서 workflow_dispatch API로 정시 호출합니다.
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: check-portfolio
+  cancel-in-progress: false
 
 jobs:
   check_portfolio:
@@ -24,21 +25,17 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 차트 생성 필요 패키지 설치
-        run: |
-          python -m pip install --upgrade pip
-          pip install matplotlib
-
-      - name: 포트폴리오 체크 & 텔레그램 알림/차트 전송
+      - name: 포트폴리오 체크 & 텔레그램 알림 전송
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           python portfolio_checker.py
 
-      - name: 대시보드 데이터(portfolio_data.json) 자동 커밋 및 푸시
+      - name: 대시보드 데이터(portfolio_data) 자동 커밋 및 푸시
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action Bot"
           git add portfolio_data.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto update portfolio_data.json [skip ci]" && git push)
+          if [ -f portfolio_data.js ]; then git add portfolio_data.js; fi
+          git diff --staged --quiet || (git commit -m "Auto update portfolio_data [skip ci]" && git push)
