@@ -3,9 +3,7 @@ import sys
 import json
 import urllib.request
 import urllib.parse
-import xml.etree.ElementTree as ET
 import datetime
-import html
 
 # 윈도우 콘솔 출력 한글 및 이모지 깨짐 방지
 if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
@@ -62,22 +60,6 @@ def classify_weight_status(weight_diff, band, watch_ratio=0.8):
     if abs_diff >= watch_band:
         return "WATCH_OVER" if weight_diff > 0 else "WATCH_UNDER"
     return "NORMAL"
-
-
-def translate_to_ko(text):
-    """영문 뉴스를 한국어로 즉시 번역"""
-    if not text:
-        return ""
-    try:
-        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ko&dt=t&q={urllib.parse.quote(text)}"
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=5) as res:
-            data = json.loads(res.read().decode('utf-8'))
-            translated = ''.join([item[0] for item in data[0] if item[0]])
-            return translated
-    except Exception as e:
-        print(f"번역 오류: {e}")
-        return text
 
 
 def fetch_yahoo_recent_high(symbol, range_str="3mo"):
@@ -181,26 +163,6 @@ def get_macro_indicators_detail():
     return tnx, vix, dxy
 
 
-def get_google_news(query, max_count=2):
-    """구글 뉴스 RSS 조회 및 한국어 번역"""
-    articles = []
-    try:
-        encoded_query = urllib.parse.quote(query)
-        url = f"https://news.google.com/rss/search?q={encoded_query}&hl=en-US&gl=US&ceid=US:en"
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=10) as res:
-            xml_data = res.read()
-            root = ET.fromstring(xml_data)
-            for item in root.findall('.//item')[:max_count]:
-                raw_title = item.find('title').text if item.find('title') is not None else ""
-                title_clean = html.unescape(raw_title).split(" - ")[0]
-                title_ko = translate_to_ko(title_clean)
-                articles.append(title_ko)
-    except Exception as e:
-        print(f"뉴스 조회 실패 ({query}): {e}")
-    return articles
-
-
 def get_krx_stock_detail(symbol):
     """한국 주식 실시간 가격 및 전일 대비 변동 조회 (네이버 금융 API)"""
     url = f"https://m.stock.naver.com/api/stock/{symbol}/integration"
@@ -297,7 +259,11 @@ def evaluate_portfolio(config, market_quotes, usd_krw_rate, tnx=None, vix=None, 
 
         eval_usd = price_usd * quantity
         eval_krw = eval_usd * usd_krw_rate
-        buy_eval_usd = (buy_price * quantity) if buy_price > 0 else eval_usd
+        if buy_price > 0:
+            buy_price_usd = buy_price if market == "US" else (buy_price / usd_krw_rate)
+            buy_eval_usd = buy_price_usd * quantity
+        else:
+            buy_eval_usd = eval_usd
         profit_usd = eval_usd - buy_eval_usd
         profit_krw = profit_usd * usd_krw_rate
         profit_pct = (profit_usd / buy_eval_usd * 100.0) if buy_eval_usd > 0 else 0.0
@@ -519,7 +485,8 @@ def evaluate_portfolio(config, market_quotes, usd_krw_rate, tnx=None, vix=None, 
                 "weight_diff": round(cat_diff, 2),
                 "band": band,
                 "rebalance_usd": round(rebalance_usd, 2),
-                "rebalance_krw": round(rebalance_krw)
+                "rebalance_krw": round(rebalance_krw),
+                "is_small_trade": is_small_trade
             })
         elif after_breach:
             after_breach_alerts.append({
@@ -719,6 +686,7 @@ def evaluate_portfolio(config, market_quotes, usd_krw_rate, tnx=None, vix=None, 
                 "rebalance_usd": round(rebalance_usd, 2),
                 "rebalance_krw": round(rebalance_krw),
                 "rebalance_shares": rebalance_shares,
+                "is_small_trade": is_small_trade,
                 "action_code": action_code,
                 "action_guide": action_guide
             })
@@ -928,7 +896,12 @@ def export_portfolio_json(eval_result, json_path="portfolio_data.json"):
         }
         with open(json_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        print("portfolio_data.json 계산 파일 및 히스토리 기록 완료!")
+        js_path = os.path.splitext(json_path)[0] + ".js"
+        with open(js_path, "w", encoding="utf-8") as f:
+            f.write("window.LATEST_PORTFOLIO_DATA = ")
+            json.dump(data, f, ensure_ascii=False)
+            f.write(";\n")
+        print("portfolio_data.json 및 portfolio_data.js 계산 파일 및 히스토리 기록 완료!")
         return data
     except Exception as e:
         print(f"JSON 내보내기 실패: {e}")
@@ -959,202 +932,94 @@ def format_trade_suggestion(rebalance_usd, rebalance_krw, rebalance_shares=None,
     return f"{side} 약 ${abs(rebalance_usd):,.0f} ({abs(rebalance_krw):,.0f}원)"
 
 
-def build_telegram_report(eval_result, rate_detail, macro_news, portfolio_news, now_str):
+def build_telegram_report(eval_result, now_str):
+    """대시보드 중심 사용자용 초간단 텔레그램 결과 요약 메시지 생성"""
     usd_krw_rate = eval_result["usd_krw_rate"]
-    tnx = eval_result["tnx"]
     vix = eval_result["vix"]
-    dxy = eval_result["dxy"]
     total_eval_krw = eval_result["total_eval_krw"]
     total_profit_krw = eval_result["total_profit_krw"]
     total_profit_pct = eval_result["total_profit_pct"]
     total_after_eval_krw = eval_result["total_after_eval_krw"]
-    total_after_profit_krw = eval_result["total_after_profit_krw"]
-    total_after_profit_pct = eval_result["total_after_profit_pct"]
-    total_after_diff_pct = ((total_after_eval_krw - total_eval_krw) / total_eval_krw * 100.0) if total_eval_krw > 0 else 0.0
+    total_after_diff_pct = (
+        ((total_after_eval_krw - total_eval_krw) / total_eval_krw * 100.0)
+        if total_eval_krw > 0 else 0.0
+    )
 
-    rate_change_str = f"({rate_detail['change_pct']:+.2f}%)" if rate_detail.get('change_pct', 0) != 0 else ""
+    cg = eval_result["cash_guidance"]
+    rs = eval_result["rebalance_summary"]
+
+    short_time = now_str[5:].replace("-", "/") if len(now_str) >= 16 else now_str
     profit_sign = "+" if total_profit_krw >= 0 else ""
-    after_profit_sign = "+" if total_after_profit_krw >= 0 else ""
-    divider = "━━━━━━━━━━━━━━━━━━"
+
+    meta_parts = [f"💵 {usd_krw_rate:,.1f}원"]
+    if vix and vix.get("price") is not None:
+        meta_parts.append(f"VIX {vix['price']:.1f}")
+    meta_parts.append(f"현금 {cg['cash_weight']:.1f}%/{cg['cash_target']}%")
 
     lines = [
-        "📊 *[포트폴리오 & 매크로 리포트]*",
-        f"⏰ {now_str} KST",
-        f"💵 환율: 1$ = {usd_krw_rate:,.1f}원 {rate_change_str}",
-        "",
-        "💰 *[총 자산 요약]* (USD 원금 기준)",
-        f"☀️ *정규 총액: {total_eval_krw:,.0f}원* (${eval_result['total_eval_usd']:,.2f})",
-        f"  └ 손익: *{profit_sign}{total_profit_krw:,.0f}원 ({total_profit_pct:+.2f}%)*",
-        f"🌙 *애프터 총액: {total_after_eval_krw:,.0f}원* ({total_after_diff_pct:+.2f}%)",
-        f"  └ 손익: *{after_profit_sign}{total_after_profit_krw:,.0f}원 ({total_after_profit_pct:+.2f}%)*",
-        divider
+        f"📊 *포트폴리오 요약* ({short_time})",
+        f"💰 *{total_eval_krw:,.0f}원* ({profit_sign}{total_profit_krw:,.0f}원 / {total_profit_pct:+.2f}%)"
     ]
 
+    if abs(total_after_diff_pct) >= 0.01:
+        lines.append(f"🌙 애프터: {total_after_eval_krw:,.0f}원 ({total_after_diff_pct:+.2f}%)")
+
+    lines.append(" | ".join(meta_parts))
+
     if not eval_result["target_weight_valid"]:
-        lines.append(f"⚠️ *[설정 경고]* 목표 비중 합계가 {eval_result['target_weight_sum']}%입니다 (100% 확인 필요)!")
-        lines.append(divider)
+        lines.append(f"⚠️ 목표 비중 합계 {eval_result['target_weight_sum']}% (100% 확인 필요)")
 
-    # 2. 매크로 동향
-    lines.append("🌐 *[매크로 핵심 지표]*")
-    if tnx:
-        tnx_sign = "+" if tnx['change'] >= 0 else ""
-        lines.append(f"• 🇺🇸 미 10년물: *{tnx['price']:.2f}%* ({tnx_sign}{tnx['change']:.2f}%p)")
-    if vix:
-        vix_status = "안정" if vix['price'] < 20 else ("경계" if vix['price'] < 25 else ("경고" if vix['price'] < 30 else "🚨 공포"))
-        lines.append(f"• ⚡ VIX 지수: *{vix['price']:.2f}* ({vix['change_pct']:+.2f}%) [{vix_status}]")
-    if dxy:
-        lines.append(f"• 💵 달러(DXY): *{dxy['price']:.2f}* ({dxy['change_pct']:+.2f}%)")
+    # 핵심 결과 항목만 유형별 1줄로 압축 수집
+    actions = []
 
-    if vix and vix['price'] >= 30:
-        lines.append("💡 *진단*: VIX 30+ 패닉 장세! 방어선(15%) 내 분할 매수 검토")
-    elif vix and vix['price'] >= 25:
-        lines.append("💡 *진단*: VIX 25+ 변동성 급등! 현금 여력·비중 확인 후 신중 접근")
-    elif tnx and tnx['price'] >= 4.5:
-        lines.append("💡 *진단*: 10년물 4.5% 상회 중. 기술주 분할 접근 및 바벨 유지 권장")
-    else:
-        lines.append("💡 *진단*: 변동성 및 금리가 안정적 흐름 유지 중")
+    if cg["signal"] != "HOLD":
+        clean_title = cg["title"].replace("[", "").replace("]", "")
+        actions.append(f"• 실탄: {clean_title}")
 
-    lines.append(divider)
+    breach_items = []
+    for b in rs["tier1_category_breaches"]:
+        side = "매도" if b["status"] == "BREACH_OVER" else "매수"
+        trade = "소액유지" if b.get("is_small_trade") else f"{side} ~${abs(b['rebalance_usd']):,.0f}"
+        breach_items.append(f"{b['name']}({b['weight_diff']:+.1f}%p, {trade})")
 
-    # 3. 실시간 주요 뉴스
-    if macro_news or portfolio_news:
-        lines.append("📰 *[실시간 주요 뉴스]*")
-        if macro_news:
-            lines.append("*[매크로/금리]*")
-            for news in macro_news:
-                lines.append(f"• {news}")
-        if portfolio_news:
-            lines.append("*[보유 종목/빅테크]*")
-            for news in portfolio_news:
-                lines.append(f"• {news}")
-        lines.append(divider)
-
-    # 4. 카테고리별 자산군 비중 요약 (5/25 룰)
-    lines.append("📂 *[카테고리별 비중 & 5/25 밴드]*")
-    for cat_name, cat_data in eval_result["categories"].items():
-        cat_status = format_status_label(cat_data["status"], cat_data["weight_diff"], cat_data["band"])
-        after_note = " | 🌙장후이탈" if cat_data["after_breach"] else ""
-        sym_list = ", ".join(cat_data["symbols"])
-        trade_str = format_trade_suggestion(cat_data["rebalance_usd"], cat_data["rebalance_krw"], None, cat_data["is_small_trade"])
-        lines.append(
-            f"\n*{cat_name}* [{cat_status}{after_note}]\n"
-            f"  └ 구성: {sym_list}\n"
-            f"  • ☀️정규: {cat_data['eval_krw']:,.0f}원 (*{cat_data['profit_pct']:+.1f}%*)\n"
-            f"  • 🌙애프터: {cat_data['after_eval_krw']:,.0f}원 ({cat_data['after_change_pct']:+.2f}%)\n"
-            f"  • 📊비중: 정규 *{cat_data['current_weight']:.1f}%* ➡️ 🌙 *{cat_data['after_weight']:.1f}%* (목표 {cat_data['target_weight']}%)\n"
-            f"  • ⚖️목표복귀: {trade_str}"
-        )
-
-    lines.append(divider)
-
-    # 5. 개별 종목 현황 (3/20 룰 + 엔진2 낙폭 감지 + 주수 계산기)
-    lines.append("📈 *[개별 종목 시세 · 3/20 밴드 · 낙폭]*")
-    for item in eval_result["items"]:
-        if item["is_cash"]:
-            lines.append(
-                f"\n💵 *{item['name']}*\n"
-                f"  • 💰잔액: *${item['eval_usd']:,.2f}* ({item['eval_krw']:,.0f}원) | 비중 *{item['current_weight']:.1f}%* (현금 카테고리 합산)"
-            )
-            continue
-
-        status_icon = "🔴" if item["status"].startswith("BREACH") else ("🟡" if item["status"].startswith("WATCH") else "🟢")
-        dd_badge = ""
-        dd_reason = item.get("drawdown_reason") or f"고점 {item['drawdown_pct']:.1f}%"
-        if item["drawdown_signal"] == "STRONG_DIP":
-            dd_badge = f" 🔥투매({dd_reason})"
-        elif item["drawdown_signal"] == "DIP":
-            dd_badge = f" 📉급락({dd_reason})"
-
-        change_pct = item["change_pct"]
-        if change_pct > 0:
-            change_str = f"🔺+{change_pct:.2f}% (+${item['change_usd']:.2f})"
-        elif change_pct < 0:
-            change_str = f"🔹{change_pct:.2f}% (-${abs(item['change_usd']):.2f})"
+    for b in rs["tier2_stock_breaches"]:
+        if b.get("is_small_trade"):
+            trade = "소액유지"
         else:
-            change_str = "➖0.00%"
+            side = "매수" if b["rebalance_usd"] > 0 else "매도"
+            sign = "+" if b["rebalance_usd"] > 0 else "-"
+            shares = b.get("rebalance_shares")
+            trade = f"{sign}{abs(shares)}주 {side}" if shares else f"{side} ~${abs(b['rebalance_usd']):,.0f}"
+        breach_items.append(f"{b['symbol']}({b['weight_diff']:+.1f}%p, {trade})")
 
-        after_pct = item["after_change_pct"]
-        after_usd = item["after_change_usd"]
-        if after_pct > 0:
-            after_change_str = f"🔺+{after_pct:.2f}% (+${after_usd:.2f})"
-        elif after_pct < 0:
-            after_change_str = f"🔹{after_pct:.2f}% (-${abs(after_usd):.2f})"
-        else:
-            after_change_str = "➖0.00%"
+    if breach_items:
+        actions.append("• 이탈: " + " / ".join(breach_items))
 
-        trade_str = format_trade_suggestion(
-            item["rebalance_usd"], item["rebalance_krw"], item["rebalance_shares"], item["is_small_trade"]
-        )
-
-        if item["market"] == "US":
-            lines.append(
-                f"\n{status_icon} *{item['name']} ({item['symbol']})*{dd_badge}\n"
-                f"  • ☀️정규가: *${item['price_usd']:,.2f}* ({change_str}) | {item['quantity']}주\n"
-                f"  • 🌙애프터: *${item['after_price_usd']:,.2f}* ({after_change_str})\n"
-                f"  • 💰평가액: {item['eval_krw']:,.0f}원 | 🏆수익률: *{item['profit_pct']:+.2f}%* (${item['profit_usd']:+,.0f})\n"
-                f"  • 📊비중: *{item['current_weight']:.1f}%* (목표 {item['target_weight']}%, 밴드 ±{item['band']:.1f}%p)\n"
-                f"  • ⚖️조정: {trade_str}"
-            )
-        else:
-            lines.append(
-                f"\n{status_icon} *{item['name']} ({item['symbol']})*{dd_badge}\n"
-                f"  • ☀️현재가: *{item['price_krw']:,.0f}원* ({change_str}) | {item['quantity']}주\n"
-                f"  • 💰평가액: {item['eval_krw']:,.0f}원 | 🏆수익률: *{item['profit_pct']:+.2f}%*\n"
-                f"  • 📊비중: *{item['current_weight']:.1f}%* (목표 {item['target_weight']}%, 밴드 ±{item['band']:.1f}%p)\n"
-                f"  • ⚖️조정: {trade_str}"
-            )
-
-    lines.append(divider)
-
-    # 6. 현금 실탄 (SGOV + 예수금) × VIX 통합 매트릭스
-    cg = eval_result["cash_guidance"]
-    lines.append("💳 *[현금 실탄(SGOV+예수금) × VIX 진단]*")
-    lines.append(f"*{cg['title']}*")
-    lines.append(
-        f"• 현금 비중: *{cg['cash_weight']:.1f}%* (목표 {cg['cash_target']}% | 방어선 {cg['cash_floor']:.0f}% | 가용 여력 {cg['deployable_cash_pct']:.1f}%p)"
-    )
-    for r in cg["reasons"]:
-        lines.append(f"• {r}")
-
-    lines.append(divider)
-
-    # 7. 종합 대응 가이드 (Tier 1 카테고리 → Tier 2 종목 → 엔진2 급락)
-    rs = eval_result["rebalance_summary"]
-    lines.append("🎯 *[종합 대응 가이드 (2단계 + 급락 감지)]*")
-    if rs["tier1_category_breaches"]:
-        lines.append("🔔 *[1단계: 카테고리 자산배분 이탈]*")
-        for b in rs["tier1_category_breaches"]:
-            side = "초과(익절 검토)" if b["status"] == "BREACH_OVER" else "미달(매수 검토)"
-            lines.append(
-                f"• *{b['name']}*: {b['current_weight']:.1f}% (목표 {b['target_weight']}%, {b['weight_diff']:+.1f}%p / ±{b['band']:.1f}%p) → {side} 약 ${abs(b['rebalance_usd']):,.0f}"
-            )
-    if rs["tier2_stock_breaches"]:
-        lines.append("📌 *[2단계: 개별 종목 비중 이탈 (3/20)]*")
-        for b in rs["tier2_stock_breaches"]:
-            lines.append(
-                f"• *{b['name']}({b['symbol']})*: {b['current_weight']:.1f}% ({b['weight_diff']:+.1f}%p / ±{b['band']:.1f}%p) → {b['action_guide']}"
-            )
     if rs["drawdown_alerts"]:
-        lines.append("📉 *[엔진2: 종목 가격 급락 감지]*")
+        dd_items = []
         for d in rs["drawdown_alerts"]:
-            dd_desc = d.get("reason") or f"고점대비 {d['drawdown_pct']:.1f}%, 당일 {d['change_pct']:+.1f}%"
-            lines.append(
-                f"• *{d['name']}({d['symbol']})*: {dd_desc} → {d['action_guide']}"
-            )
+            if d.get("drawdown_pct", 0) < 0:
+                metric = f"{d['drawdown_pct']:.1f}%"
+            else:
+                metric = d.get("reason") or f"{d.get('change_pct', 0):+.1f}%"
+            tag = "·매수검토" if d.get("action_code") == "DIP_BUY_WATCH" else ""
+            dd_items.append(f"{d['symbol']}({metric}{tag})")
+        actions.append("• 급락: " + ", ".join(dd_items))
+
     if rs["after_breach_alerts"]:
-        after_list = ", ".join(f"{a['name']}({a['after_weight_diff']:+.1f}%p)" for a in rs["after_breach_alerts"])
-        lines.append(f"🌙 *[장후 예비 경보]* 정규장은 정상이나 애프터마켓 이탈: {after_list}")
-
-    if not rs["tier1_category_breaches"] and not rs["tier2_stock_breaches"] and not rs["drawdown_alerts"]:
-        lines.append(
-            "✅ *포트폴리오 균형 유지 중*\n"
-            "• 전 카테고리(5/25) 및 개별 종목(3/20) 허용 범위 내 정상 유지\n"
-            "👉 별도 매매 없이 현재 포지션 유지 (Hold)"
+        after_list = ", ".join(
+            f"{a['name']}({a['after_weight_diff']:+.1f}%p)"
+            for a in rs["after_breach_alerts"]
         )
+        actions.append(f"• 장후이탈: {after_list}")
 
-    lines.append(divider)
-    lines.append("📱 *[실시간 대시보드 웹페이지]*")
-    lines.append("👉 [대시보드 열기 (차트 & 상세 표)](https://hoohoon.github.io/my-stock-portfolio/)")
+    if actions:
+        lines.append("🔔 *확인 필요*")
+        lines.extend(actions)
+    else:
+        lines.append("✅ *정상 (HOLD)* — 이탈·급락 없음")
+
+    lines.append("🔗 [대시보드 열기](https://hoohoon.github.io/my-stock-portfolio/)")
 
     return "\n".join(lines)
 
@@ -1205,11 +1070,7 @@ def main():
         print(f"포트폴리오 계산 실패: {e}")
         return
 
-    # 실시간 한국어 뉴스 수집
-    macro_news = get_google_news("Federal Reserve interest rate inflation market", max_count=2)
-    portfolio_news = get_google_news("NVIDIA OR Alphabet OR AMD OR Microsoft stock market", max_count=2)
-
-    msg_text = build_telegram_report(eval_result, rate_detail, macro_news, portfolio_news, now_str)
+    msg_text = build_telegram_report(eval_result, now_str)
 
     try:
         print(msg_text)
