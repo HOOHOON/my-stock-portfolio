@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-26 10:20",
+  "updated_at": "2026-12-27 06:15",
   "usd_krw_rate": 1332.78,
   "tnx": {
     "price": 5.028,
@@ -1552,6 +1552,17 @@
     },
     {
       "date": "2026-12-26",
+      "total_eval_krw": 34056061,
+      "total_after_eval_krw": 33966192,
+      "total_buy_krw": 35874590,
+      "total_profit_krw": -1818529,
+      "total_profit_pct": -5.07,
+      "total_after_profit_krw": -1908399,
+      "total_after_profit_pct": -5.32,
+      "usd_krw_rate": 1332.78
+    },
+    {
+      "date": "2026-12-27",
       "total_eval_krw": 34056061,
       "total_after_eval_krw": 33966192,
       "total_buy_krw": 35874590,
