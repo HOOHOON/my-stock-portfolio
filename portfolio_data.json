@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-27 06:15",
+  "updated_at": "2026-12-27 10:20",
   "usd_krw_rate": 1332.78,
   "tnx": {
     "price": 5.028,
@@ -24,13 +24,13 @@
     "recent_high": null
   },
   "dxy": {
-    "price": 106.064,
+    "price": 106.124,
     "prev_close": 106.064,
-    "change": 0.0,
-    "change_pct": 0.0,
+    "change": 0.060000000000002274,
+    "change_pct": 0.05656961834364373,
     "after_price": 106.04900360107422,
-    "after_change": -0.014996398925774201,
-    "after_change_pct": -0.01413900939600072,
+    "after_change": -0.07499639892577648,
+    "after_change_pct": -0.07066865075362451,
     "has_after": true,
     "recent_high": null
   },
